@@ -1,0 +1,23 @@
+services:
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    volumes: ["./ops/collector.yml:/etc/otelcol-contrib/config.yaml:ro"]
+  grafana:
+    image: relyra-grafana:13.4.0
+    build: ./infra/grafana
+    ports: ["127.0.0.1:13000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Set a dedicated Grafana password}
+      GF_USERS_ALLOW_SIGN_UP: "true"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      GF_USERS_AUTO_ASSIGN_ORG: "true"
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: Viewer
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./ops/source.yml:/etc/grafana/provisioning/datasources/source.yml:ro
+      - ./ops/provider.yml:/etc/grafana/provisioning/dashboards/provider.yml:ro
+      - ./ops/relyra.json:/var/lib/grafana/dashboards/relyra.json:ro
+volumes:
+  grafana-data:

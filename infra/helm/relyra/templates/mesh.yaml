@@ -1,0 +1,49 @@
+{{ if .Values.istio }}
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: relyra-router}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: relyra-router}
+rules:
+  - apiGroups: ["networking.istio.io"]
+    resources: ["virtualservices"]
+    resourceNames: ["orders"]
+    verbs: ["get","update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: relyra-router}
+subjects:
+  - {kind: ServiceAccount, name: relyra-router, namespace: {{ .Release.Namespace }}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: relyra-router}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: orders}
+spec:
+  selector: {workload: orders}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata: {name: orders}
+spec:
+  host: orders
+  subsets:
+    - {name: stable, labels: {app: stable}}
+    - {name: candidate, labels: {app: candidate}}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: orders
+  annotations: {relyra.io/revision: "0"}
+spec:
+  hosts: [orders]
+  http:
+    - route:
+        - {destination: {host: orders, subset: stable}, weight: 100}
+        - {destination: {host: orders, subset: candidate}, weight: 0}
+{{ end }}

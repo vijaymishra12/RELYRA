@@ -1,0 +1,6 @@
+**
+!control/
+!gateway/
+!demo/
+!*/target/
+!*/target/*-1.0.0.jar

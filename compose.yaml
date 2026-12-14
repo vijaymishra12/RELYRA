@@ -1,0 +1,65 @@
+name: relyra
+services:
+  db:
+    image: relyra-postgres:17.12
+    build: ./infra/postgres
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 3s
+      retries: 20
+  stable:
+    image: relyra-stable:1.0.1
+    build: {context: ., args: {MODULE: demo}}
+    environment: {VERSION: v1}
+  candidate:
+    image: relyra-candidate:1.0.1
+    build: {context: ., args: {MODULE: demo}}
+    environment: {VERSION: v2}
+  route-init:
+    image: relyra-postgres:17.12
+    pull_policy: never
+    depends_on: [db]
+    user: "0:0"
+    entrypoint: ["chown","10001:10001","/state"]
+    volumes: [routing:/state]
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+  gateway:
+    image: relyra-gateway:1.0.1
+    depends_on:
+      route-init: {condition: service_completed_successfully}
+    build: {context: ., args: {MODULE: gateway}}
+    environment:
+      INTERNAL_KEY: ${INTERNAL_KEY:?}
+      STICKY: ${STICKY:-false}
+      CONFIG_PATH: /state/route
+    volumes: [routing:/state]
+    ports: ["127.0.0.1:8081:8080"]
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes: ["./prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["127.0.0.1:9090:9090"]
+  control:
+    image: relyra-control:1.0.1
+    build: {context: ., args: {MODULE: control}}
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/postgres
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?}
+      ADMIN_KEY: ${ADMIN_KEY:?}
+      INTERNAL_KEY: ${INTERNAL_KEY:?}
+      MIN_SAMPLES: ${MIN_SAMPLES:-20}
+      WINDOW_SECONDS: ${WINDOW_SECONDS:-20}
+      MAX_MS: ${MAX_MS:-400}
+      MAX_ERROR: ${MAX_ERROR:-0.05}
+    ports: ["127.0.0.1:18765:8080"]
+volumes:
+  database:
+  routing:
+

@@ -1,0 +1,10 @@
+istio: false
+secret: relyra-runtime
+storageClass: standard
+images:
+  control: relyra-control:1.0.1
+  gateway: relyra-gateway:1.0.1
+  stable: relyra-stable:1.0.1
+  candidate: relyra-candidate:1.0.1
+  db: relyra-postgres:17.12
+  prometheus: prom/prometheus:v3.17.0

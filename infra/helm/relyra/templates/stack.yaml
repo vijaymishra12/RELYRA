@@ -1,0 +1,158 @@
+{{- range $name, $image := .Values.images }}
+{{- $database := eq $name "db" }}
+{{- $metrics := eq $name "prometheus" }}
+{{- $gateway := eq $name "gateway" }}
+{{- $state := or $database $gateway }}
+{{- $port := ternary 5432 (ternary 9090 8080 $metrics) $database }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app: {{ $name }}
+  ports:
+    - name: {{ ternary "tcp-postgres" "http" $database }}
+      port: {{ $port }}
+    {{- if $gateway }}
+    - name: http-metrics
+      port: 9091
+    {{- end }}
+{{ if $state }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: {{ $.Values.storageClass | quote }}
+  resources:
+    requests:
+      storage: {{ ternary "1Gi" "64Mi" $database }}
+{{ end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels: {app: {{ $name }}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: {{ $name }}}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+        release: relyra
+        {{- if or (eq $name "stable") (eq $name "candidate") }}
+        workload: orders
+        {{- end }}
+        sidecar.istio.io/inject: {{ and $.Values.istio (has $name (list "gateway" "stable" "candidate")) | quote }}
+    spec:
+      {{- if and $gateway $.Values.istio }}
+      serviceAccountName: relyra-router
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: {{ ternary 70 10001 $database }}
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: {{ $name }}
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: {{ ternary 70 10001 $database }}
+            runAsGroup: {{ ternary 70 10001 $database }}
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          ports:
+            - containerPort: {{ $port }}
+          readinessProbe:
+            tcpSocket: {port: {{ $port }}}
+            periodSeconds: 4
+          startupProbe:
+            tcpSocket: {port: {{ $port }}}
+            periodSeconds: 5
+            failureThreshold: 72
+          livenessProbe:
+            tcpSocket: {port: {{ $port }}}
+            initialDelaySeconds: 120
+            periodSeconds: 15
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            {{- if $state }}
+            - {name: data, mountPath: /state}
+            {{- end }}
+            {{- if $database }}
+            - {name: socket, mountPath: /var/run/postgresql}
+            {{- end }}
+            {{- if $metrics }}
+            - {name: config, mountPath: /etc/prometheus}
+            - {name: series, mountPath: /prometheus}
+          args: ["--config.file=/etc/prometheus/prometheus.yml","--storage.tsdb.path=/prometheus","--storage.tsdb.retention.size=256MB"]
+            {{- else }}
+          env:
+            {{- if $database }}
+            - {name: PGDATA, value: /state/database}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $.Values.secret }}, key: DB_PASSWORD}}
+            {{- else if eq $name "control" }}
+            - {name: SPRING_DATASOURCE_URL, value: "jdbc:postgresql://db:5432/postgres"}
+            - {name: SPRING_DATASOURCE_USERNAME, value: postgres}
+            - {name: RELYRA_MODE, value: "Kubernetes Live"}
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $.Values.secret }}, key: DB_PASSWORD}}
+            - name: ADMIN_KEY
+              valueFrom: {secretKeyRef: {name: {{ $.Values.secret }}, key: ADMIN_KEY}}
+            - name: INTERNAL_KEY
+              valueFrom: {secretKeyRef: {name: {{ $.Values.secret }}, key: INTERNAL_KEY}}
+            {{- else if $gateway }}
+            - {name: CONFIG_PATH, value: /state/route}
+            - {name: ISTIO_ENABLED, value: {{ $.Values.istio | quote }}}
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: INTERNAL_KEY
+              valueFrom: {secretKeyRef: {name: {{ $.Values.secret }}, key: INTERNAL_KEY}}
+            {{- else }}
+            - {name: VERSION, value: {{ ternary "v1" "v2" (eq $name "stable") }}}
+            {{- end }}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        {{- if $state }}
+        - name: data
+          persistentVolumeClaim: {claimName: {{ $name }}}
+        {{- end }}
+        {{- if $database }}
+        - name: socket
+          emptyDir: {sizeLimit: 16Mi}
+        {{- end }}
+        {{- if $metrics }}
+        - name: config
+          configMap: {name: prometheus}
+        - name: series
+          emptyDir: {sizeLimit: 512Mi}
+        {{- end }}
+{{ end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus
+data:
+  prometheus.yml: |
+{{ .Files.Get "prometheus.yml" | indent 4 }}

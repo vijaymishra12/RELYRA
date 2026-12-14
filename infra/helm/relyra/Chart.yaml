@@ -1,0 +1,6 @@
+apiVersion: v2
+name: relyra
+description: Single-writer local release reliability stack
+type: application
+version: 0.2.1
+appVersion: "1.0.1"

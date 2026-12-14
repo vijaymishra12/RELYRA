@@ -1,0 +1,56 @@
+name: Verify Relyra
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci && npm run build && npm audit --audit-level=high
+        working-directory: frontend
+      - run: mvn -B -ntp verify
+      - run: |
+          for key in ADMIN_KEY INTERNAL_KEY DB_PASSWORD; do echo "$key=$(openssl rand -hex 32)" >> .env; done
+          docker compose up -d --build
+          node scripts/live.mjs error slow off approval
+          node scripts/verify.mjs
+          node scripts/events.mjs
+          node scripts/recovery.mjs
+      - name: Check PostgreSQL migration in isolation
+        shell: pwsh
+        run: ./scripts/migration.ps1 -Baseline scripts/sql/base.sql -Migration scripts/sql/expand.sql -StableCheck scripts/sql/stable.sql -CandidateCheck scripts/sql/candidate.sql
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.4
+      - run: |
+          helm lint infra/helm/relyra
+          helm template relyra infra/helm/relyra --namespace relyra-lab --set istio=true > rendered.yaml
+      - uses: aquasecurity/setup-trivy@v0.2.4
+        with:
+          version: v0.77.0
+      - name: Gate secrets, infrastructure and application images
+        run: |
+          failed=0
+          trivy fs --scanners secret,misconfig --skip-dirs frontend/node_modules --severity CRITICAL,HIGH --exit-code 1 . || failed=1
+          export GRAFANA_PASSWORD="$(openssl rand -hex 32)"
+          docker compose -f compose.yaml -f telemetry.yaml build grafana
+          docker compose -f compose.yaml -f telemetry.yaml config --images | sort -u > /tmp/relyra-images
+          test -s /tmp/relyra-images
+          while read -r image; do
+            trivy image --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 "$image" || failed=1
+          done < /tmp/relyra-images
+          exit "$failed"
+      - if: always()
+        run: docker compose down
